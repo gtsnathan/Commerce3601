@@ -24,6 +24,36 @@ def economics(v):
    def money(x, rounding=ROUND_HALF_UP): return float(x.quantize(Decimal('0.01'),rounding=rounding))
    return {'profit':money(profit),'margin':money(profit/p*100) if p else 0,'minimum':money(b/m,ROUND_CEILING) if m>0 else None}
  except (InvalidOperation, ArithmeticError): raise ValueError('Valores inválidos')
+def automation_scan(c,tenant,state,now):
+ alerts=[]
+ for p in state.get('products',[]):
+  try:
+   e=economics(p['v'])
+   if p.get('stock',0)<=p.get('minimum_stock',0):alerts.append({'product_id':p['id'],'type':'low_stock'})
+   if e['minimum'] is None or float(p['v'].get('price',0))<e['minimum']:alerts.append({'product_id':p['id'],'type':'price_review','suggested_price':e['minimum']})
+  except (ValueError,TypeError,KeyError):alerts.append({'product_id':p.get('id'),'type':'invalid_data'})
+ run={'id':secrets.token_hex(16),'at':now,'alerts':alerts,'mode':'review_only'}
+ state['automation_runs']=(state.get('automation_runs',[])+[run])[-30:]
+ state['automation']['last_run']=now
+ c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),tenant))
+ return run
+def automation_worker():
+ import logging
+ while True:
+  try:
+   with conn() as c:
+    tenants=[r[0] for r in c.execute('SELECT tenant FROM stores')]
+   for tenant in tenants:
+    try:
+     with conn() as c:
+      c.execute('BEGIN IMMEDIATE')
+      row=c.execute('SELECT data FROM stores WHERE tenant=?',(tenant,)).fetchone()
+      if not row:continue
+      state=json.loads(row[0]); cfg=state.get('automation',{}); now=int(time.time())
+      if cfg.get('enabled') is True and now-cfg.get('last_run',0)>=cfg.get('interval_minutes',60)*60:automation_scan(c,tenant,state,now)
+    except Exception:logging.exception('Automation tenant scan failed')
+  except Exception:logging.exception('Automation worker failed')
+  time.sleep(60)
 class Handler(SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'public'),**kw)
  def out(self,status,data,cookie=None):
@@ -243,8 +273,22 @@ class Handler(SimpleHTTPRequestHandler):
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(200,{'state':state})
+    if path in ('/api/automation/configure','/api/automation/run'):
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     cfg=state.setdefault('automation',{'enabled':False,'interval_minutes':60,'last_run':0})
+     if path.endswith('/configure'):
+      enabled=d.get('enabled'); interval=d.get('interval_minutes')
+      if type(enabled) is not bool or type(interval) is not int or not 15<=interval<=1440:raise ValueError('Configuração inválida')
+      cfg.update(enabled=enabled,interval_minutes=interval)
+      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     else:automation_scan(c,u['tenant'],state,int(time.time()))
+     c.commit()
+     return self.out(200,{'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
   except (ValueError,TypeError,KeyError):return self.out(400,{'error':'Dados inválidos'})
-if __name__=='__main__':init(); ThreadingHTTPServer(('127.0.0.1',int(os.getenv('PORT','8000'))),Handler).serve_forever()
+if __name__=='__main__':
+ import threading
+ init(); threading.Thread(target=automation_worker,daemon=True).start(); ThreadingHTTPServer(('127.0.0.1',int(os.getenv('PORT','8000'))),Handler).serve_forever()
