@@ -42,6 +42,20 @@ class Handler(SimpleHTTPRequestHandler):
     d=json.loads(row[0]); return self.out(200,{'company':d.get('company'),'theme':{k:d.get('theme',{}).get(k) for k in ('color','banner','logo','contact','social')},'products':[dict({k:p.get(k) for k in ('name','image','stock','sku','category','brand','id')},price=p.get('v',{}).get('price',0)) for p in d.get('products',[])]})
    u=self.user(c)
    if not u:return self.out(401,{'error':'Entre na conta'})
+   if path=='/api/radar':
+    state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+    alerts=[]
+    for p in state.get('products',[]):
+     try:
+      v=p['v']; e=economics(v); price=float(v.get('price',0)); flags=[]
+      if e['profit']<0:flags.append('negative_profit')
+      if e['minimum'] is None:flags.append('target_impossible')
+      elif price<e['minimum']:flags.append('below_target')
+      if p.get('stock',0)<=p.get('minimum_stock',0):flags.append('low_stock')
+      if p.get('drop') and not p.get('supplier_quote',{}).get('eligible'):flags.append('supplier_review')
+      if flags:alerts.append({'product_id':p['id'],'name':p['name'],'sku':p.get('sku'),'flags':flags,'economics':e})
+     except (ValueError,TypeError,KeyError):alerts.append({'product_id':p.get('id'),'name':p.get('name'),'flags':['invalid_data']})
+    return self.out(200,{'mode':'rules','alerts':alerts,'products_analyzed':len(state.get('products',[]))})
    if path=='/api/state':return self.out(200,{'tenant':u['tenant'],'state':json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])})
    return self.out(404,{'error':'Rota inexistente'})
  def do_POST(self):
