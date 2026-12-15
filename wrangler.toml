@@ -7,3 +7,8 @@ binding = "ASSETS"
 run_worker_first = ["/api/*"]
 [vars]
 ALLOW_REGISTRATION = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "commerce3601-db"
+database_id = "d93de73f-f4fe-48ac-acd5-66e833b517bd"
