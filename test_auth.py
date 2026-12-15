@@ -1,0 +1,57 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+import urllib.error
+from pathlib import Path
+import server
+
+class AuthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_db = server.DB
+        server.DB = str(Path(self.tmp.name) / 'test.db')
+        server.init()
+        self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+        server.DB = self.old_db
+        self.tmp.cleanup()
+
+    def call(self, path, data=None, cookie=None):
+        headers = {'Content-Type': 'application/json'}
+        if cookie:
+            headers['Cookie'] = cookie
+        req = urllib.request.Request('http://127.0.0.1:%s%s' % (self.http.server_port, path), data=None if data is None else json.dumps(data).encode(), headers=headers)
+        try:
+            response = urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.load(response), response.headers.get('Set-Cookie', '').split(';')[0]
+
+    def register(self, email):
+        status, _, cookie = self.call('/api/register', {'email': email, 'password': 'test-password-123'})
+        self.assertEqual(status, 200)
+        return cookie
+
+    def test_isolation_and_logout(self):
+        a = self.register('a@example.com')
+        b = self.register('b@example.com')
+        _, state, _ = self.call('/api/state', cookie=a)
+        state['state']['company'] = 'Empresa A'
+        self.assertEqual(self.call('/api/state', state['state'], a)[0], 200)
+        _, other, _ = self.call('/api/state', cookie=b)
+        self.assertNotEqual(other['state']['company'], 'Empresa A')
+        self.assertNotEqual(state['tenant'], other['tenant'])
+        self.assertEqual(self.call('/api/logout', {}, a)[0], 200)
+        self.assertEqual(self.call('/api/state', cookie=a)[0], 401)
+
+    def test_invalid_body(self):
+        self.assertEqual(self.call('/api/login', [1])[0], 400)
