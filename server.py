@@ -85,10 +85,12 @@ class Handler(SimpleHTTPRequestHandler):
      product=next((p for p in state['products'] if p.get('id')==sku),None)
      if not product or type(product.get('stock')) is not int or product['stock']<qty:return self.out(409,{'error':'Estoque insuficiente'})
      v=product['v']; result=economics(v)
+     if product.get('drop') and (not product.get('supplier_quote',{}).get('eligible') or product['supplier_quote']['supplier_stock']<qty):return self.out(409,{'error':'Cotação de fornecedor indisponível ou não rentável'})
      if result['profit']<0:return self.out(409,{'error':'Venda com prejuízo bloqueada'})
      def amount(x):return float((Decimal(str(x))*qty).quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
      order={'id':secrets.token_hex(16),'request_id':key,'product_id':sku,'name':product['name'],'qty':qty,'total':amount(v['price']),'profit':amount(result['profit']),'status':'manual','created_at':int(time.time())}
      product['stock']-=qty; state['orders'].append(order)
+     if product.get('drop'):product['supplier_quote']['supplier_stock']-=qty
      state.setdefault('movements',[]).append({'id':secrets.token_hex(16),'product_id':sku,'sku':product.get('sku',''),'delta':-qty,'before':product['stock']+qty,'after':product['stock'],'reason':'Pedido '+order['id'],'created_at':int(time.time())})
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
@@ -142,6 +144,22 @@ class Handler(SimpleHTTPRequestHandler):
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(201,{'movement':movement,'state':state})
+    if path=='/api/dropshipping/quote':
+     pid=d.get('product_id'); cost=d.get('cost'); stock=d.get('stock'); url=d.get('url','')
+     if not isinstance(pid,str) or type(stock) is not int or not 0<=stock<=100000000 or type(cost) not in (int,float) or not isinstance(url,str) or len(url)>2048:raise ValueError('Cotação inválida')
+     if url and (urlparse(url).scheme not in ('http','https') or not urlparse(url).hostname):raise ValueError('URL inválida')
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     p=next((p for p in state['products'] if p.get('id')==pid and p.get('drop')),None)
+     if not p:return self.out(404,{'error':'Produto dropshipping inexistente'})
+     v=dict(p['v'],cost=cost); result=economics(v)
+     eligible=stock>0 and result['minimum'] is not None and v.get('price',0)>=result['minimum'] and result['profit']>=0
+     quote={'id':secrets.token_hex(16),'product_id':pid,'cost':cost,'supplier_stock':stock,'url':url,'economics':result,'eligible':eligible,'created_at':int(time.time()),'source':'manual'}
+     p['v']=v; p['supplier_quote']=quote
+     state.setdefault('supplier_quotes',[]).append(quote)
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(201,{'quote':quote,'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
