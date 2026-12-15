@@ -166,3 +166,13 @@ class AuthTests(unittest.TestCase):
         self.assertIn('low_stock', result['alerts'][0]['flags'])
         self.assertEqual(result['alerts'][0]['economics']['minimum'], 75)
         self.assertEqual(self.call('/api/radar', cookie=b)[1]['alerts'], [])
+
+    def test_automation(self):
+        a = self.register('auto-a@example.com')
+        b = self.register('auto-b@example.com')
+        self.assertEqual(self.call('/api/automation/configure', {'enabled':True,'interval_minutes':1}, a)[0], 400)
+        self.assertEqual(self.call('/api/automation/configure', {'enabled':True,'interval_minutes':15}, a)[0], 200)
+        status, result, _ = self.call('/api/automation/run', {}, a)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['state']['automation_runs'][-1]['mode'], 'review_only')
+        self.assertEqual(self.call('/api/state', cookie=b)[1]['state'].get('automation_runs',[]), [])
