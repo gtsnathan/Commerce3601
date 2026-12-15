@@ -187,6 +187,33 @@ class Handler(SimpleHTTPRequestHandler):
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(200,{'integration':config,'state':state})
+    if path=='/api/finance/entries':
+     from decimal import Decimal, ROUND_HALF_UP
+     from datetime import date
+     kind=d.get('kind'); description=d.get('description'); due=d.get('due'); status=d.get('status','pending')
+     if kind not in ('payable','receivable') or status not in ('pending','settled') or not isinstance(description,str) or not 1<=len(description.strip())<=250 or type(d.get('amount')) not in (int,float) or not isinstance(due,str):raise ValueError('Lançamento inválido')
+     amount=Decimal(str(d['amount']))
+     if not amount.is_finite() or not 0<amount<=1000000000:raise ValueError('Valor inválido')
+     cents=int((amount*100).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
+     if cents<1:raise ValueError('Valor inválido')
+     due=date.fromisoformat(due).isoformat()
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     entry={'id':secrets.token_hex(16),'kind':kind,'description':description.strip(),'amount_cents':cents,'due':due,'status':status,'created_at':int(time.time()),'settled_at':int(time.time()) if status=='settled' else None}
+     state.setdefault('finance_entries',[]).append(entry)
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(201,{'entry':entry,'state':state})
+    if path=='/api/finance/settle':
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     entry=next((x for x in state.get('finance_entries',[]) if x['id']==d.get('id')),None)
+     if not entry:return self.out(404,{'error':'Lançamento inexistente'})
+     if entry['status']!='settled':
+      entry['status']='settled'; entry['settled_at']=int(time.time())
+      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(200,{'entry':entry,'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
