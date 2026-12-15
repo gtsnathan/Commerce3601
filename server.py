@@ -177,6 +177,16 @@ class Handler(SimpleHTTPRequestHandler):
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(201,{'listing':listing,'state':state})
+    if path=='/api/integrations/configure':
+     provider=d.get('provider'); account=d.get('account',''); enabled=d.get('enabled',False)
+     if provider not in ('mercado_livre','shopee','amazon','aliexpress','tiny','bling','mercado_pago','melhor_envio') or not isinstance(account,str) or len(account)>150 or type(enabled) is not bool or set(d)-{'provider','account','enabled'}:raise ValueError('Configuração inválida')
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     config={'provider':provider,'account':account.strip(),'enabled':enabled,'status':'awaiting_credentials' if enabled else 'disabled','updated_at':int(time.time())}
+     state.setdefault('integrations',{})[provider]=config
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(200,{'integration':config,'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
