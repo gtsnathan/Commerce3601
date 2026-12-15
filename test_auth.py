@@ -141,3 +141,15 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.call('/api/integrations/configure', dict(data,provider='unknown'), a)[0], 400)
         self.assertEqual(self.call('/api/state', cookie=b)[1]['state']['integrations'], {})
         self.assertEqual(self.call('/api/integrations/configure', dict(data,enabled=False), a)[1]['integration']['status'], 'disabled')
+
+    def test_finance(self):
+        a = self.register('finance-a@example.com')
+        b = self.register('finance-b@example.com')
+        data = {'kind':'payable','description':'Frete','amount':19.99,'due':'2027-01-01'}
+        status, result, _ = self.call('/api/finance/entries', data, a)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['entry']['amount_cents'], 1999)
+        entry = {'id':result['entry']['id']}
+        self.assertEqual(self.call('/api/finance/settle', entry, b)[0], 404)
+        self.assertEqual(self.call('/api/finance/settle', entry, a)[1]['entry']['status'], 'settled')
+        self.assertEqual(self.call('/api/finance/entries', dict(data,amount=-1), a)[0], 400)
