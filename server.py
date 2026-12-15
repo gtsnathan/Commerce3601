@@ -11,10 +11,19 @@ def init():
 def password(p,s): return hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(s),600000).hex()
 def initial(): return {'company':'Minha empresa','products':[],'orders':[],'suppliers':[],'margin':20,'theme':{'color':'#176b60','banner':'Bem-vindo à nossa loja'},'integrations':{},'expenses':[]}
 def economics(v):
- keys=['cost','freight','importTax','fixed','fee','tax','ads','reserve','price','margin']; a={k:float(v.get(k,0)) for k in keys}
- if any(not 0<=x<=1e10 for x in a.values()): raise ValueError('Valores inválidos')
- b=sum(a[k] for k in keys[:4]); r=sum(a[k] for k in keys[4:8])/100; p=a['price']; m=1-r-a['margin']/100
- return {'profit':round(p*(1-r)-b,2),'margin':round((p*(1-r)-b)/p*100,2) if p else 0,'minimum':__import__('math').ceil(b/m*100)/100 if m>0 else None}
+ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_CEILING, localcontext
+ keys=['cost','freight','importTax','fixed','fee','tax','ads','reserve','price','margin']
+ try:
+  with localcontext() as ctx:
+   ctx.prec=40
+   a={k:Decimal(str(v.get(k,0))) for k in keys}
+   if any(not x.is_finite() or x<0 or x>Decimal('10000000000') for x in a.values()): raise ValueError('Valores inválidos')
+   if any(a[k]>100 for k in keys[4:8]+['margin']): raise ValueError('Percentual inválido')
+   b=sum(a[k] for k in keys[:4]); r=sum(a[k] for k in keys[4:8])/100; p=a['price']; m=1-r-a['margin']/100
+   profit=p*(1-r)-b
+   def money(x, rounding=ROUND_HALF_UP): return float(x.quantize(Decimal('0.01'),rounding=rounding))
+   return {'profit':money(profit),'margin':money(profit/p*100) if p else 0,'minimum':money(b/m,ROUND_CEILING) if m>0 else None}
+ except (InvalidOperation, ArithmeticError): raise ValueError('Valores inválidos')
 class Handler(SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'public'),**kw)
  def out(self,status,data,cookie=None):
