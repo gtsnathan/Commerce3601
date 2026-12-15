@@ -48,8 +48,9 @@ class Handler(SimpleHTTPRequestHandler):
   try:
    if self.headers.get('Origin') and urlparse(self.headers['Origin']).netloc!=self.headers.get('Host'):return self.out(403,{'error':'Origem inválida'})
    size=int(self.headers.get('Content-Length',0));
-   if size>2000000:return self.out(413,{'error':'Limite excedido'})
+   if size<0 or size>2000000:return self.out(413,{'error':'Limite excedido'})
    d=json.loads(self.rfile.read(size) or b'{}'); path=urlparse(self.path).path
+   if not isinstance(d,dict):raise ValueError('Objeto esperado')
    with conn() as c:
     if path in ('/api/register','/api/login'):
      email=str(d.get('email','')).strip().lower(); p=str(d.get('password',''))
@@ -61,9 +62,13 @@ class Handler(SimpleHTTPRequestHandler):
      if not u:return self.out(401,{'error':'Credenciais inválidas'})
      s,h=u['password'].split(':');
      if not hmac.compare_digest(h,password(p,s)):return self.out(401,{'error':'Credenciais inválidas'})
-     token=secrets.token_urlsafe(32); c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],int(time.time()+86400))); return self.out(200,{'ok':True},'c360='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400'+('; Secure' if os.getenv('C360_HTTPS')=='1' else ''))
+     c.execute('DELETE FROM sessions WHERE expires<=?',(int(time.time()),)); token=secrets.token_urlsafe(32); c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],int(time.time()+86400))); return self.out(200,{'ok':True},'c360='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400'+('; Secure' if os.getenv('C360_HTTPS')=='1' else ''))
     u=self.user(c)
     if not u:return self.out(401,{'error':'Entre na conta'})
+    if path=='/api/logout':
+     token=next((x.strip()[5:] for x in self.headers.get('Cookie','').split(';') if x.strip().startswith('c360=')),'')
+     c.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(token.encode()).hexdigest(),))
+     return self.out(200,{'ok':True},'c360=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+('; Secure' if os.getenv('C360_HTTPS')=='1' else ''))
     if path=='/api/state':
      if not isinstance(d,dict) or not all(isinstance(d.get(k),list) for k in ('products','orders')):raise ValueError('Estado inválido')
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(d),u['tenant'])); return self.out(200,{'ok':True})
