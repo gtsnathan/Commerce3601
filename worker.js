@@ -41,13 +41,27 @@ if(p.startsWith('/api/store/')&&req.method==='GET'){const tenant=p.split('/').po
 const t=(req.headers.get('Cookie')||'').match(/(?:^|;\s*)c360=([a-f0-9]{64})(?:;|$)/)?.[1];const digest=t?await hash(t):'';const user=await env.DB.prepare('SELECT users.tenant FROM sessions JOIN users ON sessions.email=users.email WHERE token=? AND expires>?').bind(digest,Date.now()).first();if(!user)return json({error:'Entre na conta'},401);
 if(p==='/api/state'&&req.method==='GET'){const row=await env.DB.prepare('SELECT data FROM stores WHERE tenant=?').bind(user.tenant).first();return json({tenant:user.tenant,state:JSON.parse(row.data)})}
 if(p==='/api/logout'&&req.method==='POST'){await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(digest).run();return json({ok:true},200,{'Set-Cookie':'c360=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0'})}
-if(req.method==='POST'&&['/api/price','/api/products','/api/suppliers','/api/inventory','/api/orders','/api/dropshipping/quote'].includes(p)){
+if(req.method==='POST'&&['/api/price','/api/products','/api/suppliers','/api/inventory','/api/orders','/api/dropshipping/quote','/api/marketplaces/listings','/api/integrations/configure'].includes(p)){
 const d=await req.json();if(!d||typeof d!=='object'||Array.isArray(d))fail('Objeto esperado');
 if(p==='/api/price')return json(pricing(d));
 return await mutate(env,user.tenant,state=>{
 const created_at=Math.floor(Date.now()/1000),id=token().slice(0,32);
 if(p==='/api/suppliers'){const name=str(d.name,200,true),email=str(d.email??'',254),link=url(str(d.url??'',2048));if(state.suppliers.some(x=>x.name.toLowerCase()===name.toLowerCase()))fail('Fornecedor duplicado',409);const supplier={id,name,email,url:link,created_at};state.suppliers.push(supplier);return {supplier}}
 if(p==='/api/products'){const name=str(d.name,200,true),sku=str(d.sku,80,true),stock=integer(d.stock??0,0,100000000),minimum_stock=integer(d.minimum_stock??0,0,100000000),v=d.v??{};pricing(v);const extra={};for(const [k,max] of Object.entries({ean:14,ncm:8,brand:100,category:100,supplier_id:64,image:2048}))extra[k]=str(d[k]??'',max);url(extra.image);if(extra.ean&&!/^(?:[0-9]{8}|[0-9]{12,14})$/.test(extra.ean))fail('EAN inválido');if(extra.ncm&&!/^[0-9]{8}$/.test(extra.ncm))fail('NCM inválido');if(extra.supplier_id&&!state.suppliers.some(x=>x.id===extra.supplier_id))fail('Fornecedor inválido');if(state.products.some(x=>x.sku.toLowerCase()===sku.toLowerCase()))fail('SKU duplicado',409);const product={...extra,id,name,sku,stock,minimum_stock,v,drop:d.drop===true,created_at};state.products.push(product);return {product}}
+if(p==='/api/integrations/configure'){
+const provider=d.provider,account=str(d.account??'',150);if(!['mercado_livre','shopee','amazon','aliexpress','tiny','bling','mercado_pago','melhor_envio'].includes(provider)||typeof d.enabled!=='boolean'||Object.keys(d).some(k=>!['provider','account','enabled'].includes(k)))fail('Configuração inválida');
+const integration={provider,account,enabled:d.enabled,status:d.enabled?'awaiting_credentials':'disabled',updated_at:created_at};(state.integrations??={})[provider]=integration;return {integration}
+}
+if(p==='/api/marketplaces/listings'){
+const product_id=str(d.product_id,64,true),channel=d.channel,external_id=str(d.external_id??'',150),fee=d.fee??0;
+if(!['mercado_livre','shopee','amazon','aliexpress'].includes(channel)||typeof fee!=='number'||!Number.isFinite(fee)||fee<0||fee>100)fail('Anúncio inválido');
+const product=state.products.find(x=>x.id===product_id);if(!product)fail('Produto inexistente',404);
+const v={...product.v,fee},economics=pricing(v),q=product.supplier_quote;
+const eligible_at_creation=product.stock>0&&economics.minimum!==null&&v.price>=economics.minimum&&economics.profit>=0&&(!product.drop||(q?.eligible&&q.stock>0));
+const listings=state.listings??=[];if(listings.some(x=>x.channel===channel&&(x.product_id===product_id||(external_id&&x.external_id===external_id))))fail('Vínculo duplicado',409);
+const listing={id,product_id,channel,external_id,fee,economics,eligible_at_creation:!!eligible_at_creation,status:'draft',created_at};listings.push(listing);
+(state.sync_jobs??=[]).push({id:token().slice(0,32),listing_id:id,operation:'sync_listing',status:'awaiting_connection',created_at});return {listing}
+}
 if(p==='/api/orders'){
 const request_id=str(d.request_id,128,true),qty=integer(d.qty,1,100000),product_id=str(d.product_id,64,true);
 const previous=state.orders.find(x=>x.request_id===request_id);
