@@ -95,3 +95,14 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(result['product']['minimum_stock'], 2)
         self.assertEqual(self.call('/api/products', dict(data,sku='abc'), a)[0], 409)
         self.assertEqual(self.call('/api/products', dict(data,sku='DEF',stock=-1), a)[0], 400)
+
+    def test_inventory(self):
+        cookie = self.register('inventory@example.com')
+        _, result, _ = self.call('/api/products', {'name':'Item','sku':'INV','stock':5}, cookie)
+        pid = result['product']['id']
+        data = {'product_id':pid,'delta':3,'reason':'Compra'}
+        status, result, _ = self.call('/api/inventory', data, cookie)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['movement']['after'], 8)
+        self.assertEqual(self.call('/api/inventory', dict(data,delta=-9), cookie)[0], 409)
+        self.assertEqual(self.call('/api/inventory', dict(data,delta=-2), cookie)[1]['movement']['after'], 6)
