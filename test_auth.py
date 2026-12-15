@@ -71,3 +71,15 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(result['state']['orders']), 1)
         self.assertEqual(self.call('/api/orders', dict(data,request_id='order-456'), cookie)[0], 409)
+
+    def test_suppliers(self):
+        a = self.register('supplier-a@example.com')
+        b = self.register('supplier-b@example.com')
+        data = {'name':'Distribuidora A','email':'sales@example.com','url':'https://example.com'}
+        status, result, _ = self.call('/api/suppliers', data, a)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['supplier']['name'], data['name'])
+        self.assertEqual(self.call('/api/suppliers', data, a)[0], 409)
+        self.assertEqual(self.call('/api/suppliers', dict(data,name='Outro',url='javascript:alert(1)'), a)[0], 400)
+        _, other, _ = self.call('/api/state', cookie=b)
+        self.assertEqual(other['state']['suppliers'], [])
