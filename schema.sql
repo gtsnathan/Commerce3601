@@ -3,3 +3,6 @@ CREATE TABLE IF NOT EXISTS stores(tenant TEXT PRIMARY KEY,data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS registration_invites (code_hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, claimed_tenant TEXT);
+
+CREATE TABLE IF NOT EXISTS ml_oauth_states (state_hash TEXT PRIMARY KEY, tenant TEXT NOT NULL, session_hash TEXT NOT NULL, verifier TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ml_credentials (tenant TEXT PRIMARY KEY, account TEXT NOT NULL, ciphertext TEXT NOT NULL, expires_at INTEGER NOT NULL);
