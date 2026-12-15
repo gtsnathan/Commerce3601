@@ -39,7 +39,7 @@ class Handler(SimpleHTTPRequestHandler):
    if path.startswith('/api/store/'):
     row=c.execute('SELECT data FROM stores WHERE tenant=?',(path.split('/')[-1],)).fetchone()
     if not row:return self.out(404,{'error':'Loja inexistente'})
-    d=json.loads(row[0]); return self.out(200,{'company':d.get('company'),'theme':d.get('theme',{}),'products':[dict({k:p.get(k) for k in ('name','image','stock','sku')},price=p.get('v',{}).get('price',0)) for p in d.get('products',[])]})
+    d=json.loads(row[0]); return self.out(200,{'company':d.get('company'),'theme':{k:d.get('theme',{}).get(k) for k in ('color','banner','logo','contact','social')},'products':[dict({k:p.get(k) for k in ('name','image','stock','sku','category','brand','id')},price=p.get('v',{}).get('price',0)) for p in d.get('products',[])]})
    u=self.user(c)
    if not u:return self.out(401,{'error':'Entre na conta'})
    if path=='/api/state':return self.out(200,{'tenant':u['tenant'],'state':json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])})
@@ -214,6 +214,21 @@ class Handler(SimpleHTTPRequestHandler):
       c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(200,{'entry':entry,'state':state})
+    if path=='/api/store/theme':
+     theme={}
+     for k,limit in [('color',7),('banner',250),('logo',2048),('contact',150),('social',2048)]:
+      v=d.get(k,'')
+      if not isinstance(v,str) or len(v)>limit:raise ValueError('Tema inválido')
+      theme[k]=v.strip()
+     if not re.fullmatch(r'#[0-9a-fA-F]{6}',theme['color']):raise ValueError('Cor inválida')
+     for k in ('logo','social'):
+      if theme[k] and (urlparse(theme[k]).scheme!='https' or not urlparse(theme[k]).hostname):raise ValueError('URL HTTPS obrigatória')
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     state['theme']=theme
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(200,{'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
