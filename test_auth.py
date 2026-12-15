@@ -129,3 +129,15 @@ class AuthTests(unittest.TestCase):
         self.assertTrue(result['listing']['eligible_at_creation'])
         self.assertEqual(result['state']['sync_jobs'][0]['status'], 'awaiting_connection')
         self.assertEqual(self.call('/api/marketplaces/listings', data, cookie)[0], 409)
+
+    def test_integrations(self):
+        a = self.register('integration-a@example.com')
+        b = self.register('integration-b@example.com')
+        data = {'provider':'tiny','account':'public-id','enabled':True}
+        status, result, _ = self.call('/api/integrations/configure', data, a)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['integration']['status'], 'awaiting_credentials')
+        self.assertEqual(self.call('/api/integrations/configure', dict(data,token='secret'), a)[0], 400)
+        self.assertEqual(self.call('/api/integrations/configure', dict(data,provider='unknown'), a)[0], 400)
+        self.assertEqual(self.call('/api/state', cookie=b)[1]['state']['integrations'], {})
+        self.assertEqual(self.call('/api/integrations/configure', dict(data,enabled=False), a)[1]['integration']['status'], 'disabled')
