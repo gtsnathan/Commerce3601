@@ -83,3 +83,15 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.call('/api/suppliers', dict(data,name='Outro',url='javascript:alert(1)'), a)[0], 400)
         _, other, _ = self.call('/api/state', cookie=b)
         self.assertEqual(other['state']['suppliers'], [])
+
+    def test_products(self):
+        a = self.register('product-a@example.com')
+        b = self.register('product-b@example.com')
+        _, supplier, _ = self.call('/api/suppliers', {'name':'Supplier'}, a)
+        data = {'name':'Produto','sku':'ABC','stock':5,'minimum_stock':2,'ncm':'12345678','supplier_id':supplier['supplier']['id'],'v':{'price':20,'cost':10}}
+        self.assertEqual(self.call('/api/products', data, b)[0], 400)
+        status, result, _ = self.call('/api/products', data, a)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['product']['minimum_stock'], 2)
+        self.assertEqual(self.call('/api/products', dict(data,sku='abc'), a)[0], 409)
+        self.assertEqual(self.call('/api/products', dict(data,sku='DEF',stock=-1), a)[0], 400)
