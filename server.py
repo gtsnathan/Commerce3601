@@ -89,6 +89,7 @@ class Handler(SimpleHTTPRequestHandler):
      def amount(x):return float((Decimal(str(x))*qty).quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
      order={'id':secrets.token_hex(16),'request_id':key,'product_id':sku,'name':product['name'],'qty':qty,'total':amount(v['price']),'profit':amount(result['profit']),'status':'manual','created_at':int(time.time())}
      product['stock']-=qty; state['orders'].append(order)
+     state.setdefault('movements',[]).append({'id':secrets.token_hex(16),'product_id':sku,'sku':product.get('sku',''),'delta':-qty,'before':product['stock']+qty,'after':product['stock'],'reason':'Pedido '+order['id'],'created_at':int(time.time())})
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(201,{'order':order,'state':state})
@@ -126,6 +127,21 @@ class Handler(SimpleHTTPRequestHandler):
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
      c.commit()
      return self.out(201,{'product':product,'state':state})
+    if path=='/api/inventory':
+     pid=d.get('product_id'); delta=d.get('delta'); reason=d.get('reason')
+     if not isinstance(pid,str) or type(delta) is not int or not 0<abs(delta)<=100000000 or not isinstance(reason,str) or not 1<=len(reason.strip())<=250:raise ValueError('Movimentação inválida')
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     p=next((p for p in state['products'] if p.get('id')==pid),None)
+     if not p:return self.out(404,{'error':'Produto inexistente'})
+     before=p['stock']; after=before+delta
+     if not 0<=after<=100000000:return self.out(409,{'error':'Saldo inválido'})
+     p['stock']=after
+     movement={'id':secrets.token_hex(16),'product_id':pid,'sku':p['sku'],'delta':delta,'before':before,'after':after,'reason':reason.strip(),'created_at':int(time.time())}
+     state.setdefault('movements',[]).append(movement)
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(201,{'movement':movement,'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
