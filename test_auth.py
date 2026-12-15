@@ -106,3 +106,15 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(result['movement']['after'], 8)
         self.assertEqual(self.call('/api/inventory', dict(data,delta=-9), cookie)[0], 409)
         self.assertEqual(self.call('/api/inventory', dict(data,delta=-2), cookie)[1]['movement']['after'], 6)
+
+    def test_dropshipping(self):
+        cookie = self.register('drop@example.com')
+        _, result, _ = self.call('/api/products', {'name':'Drop','sku':'DROP','stock':5,'drop':True,'v':{'price':100,'margin':20}}, cookie)
+        pid = result['product']['id']
+        order = {'product_id':pid,'qty':1,'request_id':'drop-1234'}
+        self.assertEqual(self.call('/api/orders', order, cookie)[0], 409)
+        quote = {'product_id':pid,'cost':90,'stock':5}
+        self.assertFalse(self.call('/api/dropshipping/quote', quote, cookie)[1]['quote']['eligible'])
+        self.assertEqual(self.call('/api/orders', order, cookie)[0], 409)
+        self.assertTrue(self.call('/api/dropshipping/quote', dict(quote,cost=50), cookie)[1]['quote']['eligible'])
+        self.assertEqual(self.call('/api/orders', order, cookie)[0], 201)
