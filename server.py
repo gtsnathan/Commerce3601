@@ -72,6 +72,26 @@ class Handler(SimpleHTTPRequestHandler):
     if path=='/api/state':
      if not isinstance(d,dict) or not all(isinstance(d.get(k),list) for k in ('products','orders')):raise ValueError('Estado inválido')
      c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(d),u['tenant'])); return self.out(200,{'ok':True})
+    if path=='/api/orders':
+     from decimal import Decimal, ROUND_HALF_UP
+     sku=d.get('product_id'); qty=d.get('qty'); key=d.get('request_id')
+     if not isinstance(sku,str) or type(qty) is not int or not 1<=qty<=100000 or not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',key):raise ValueError('Pedido inválido')
+     c.execute('BEGIN IMMEDIATE')
+     state=json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])
+     for order in state['orders']:
+      if order.get('request_id')==key:
+       if order.get('product_id')!=sku or order.get('qty')!=qty:return self.out(409,{'error':'Identificador de pedido já utilizado'})
+       return self.out(200,{'order':order,'state':state})
+     product=next((p for p in state['products'] if p.get('id')==sku),None)
+     if not product or type(product.get('stock')) is not int or product['stock']<qty:return self.out(409,{'error':'Estoque insuficiente'})
+     v=product['v']; result=economics(v)
+     if result['profit']<0:return self.out(409,{'error':'Venda com prejuízo bloqueada'})
+     def amount(x):return float((Decimal(str(x))*qty).quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
+     order={'id':secrets.token_hex(16),'request_id':key,'product_id':sku,'name':product['name'],'qty':qty,'total':amount(v['price']),'profit':amount(result['profit']),'status':'manual','created_at':int(time.time())}
+     product['stock']-=qty; state['orders'].append(order)
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(state),u['tenant']))
+     c.commit()
+     return self.out(201,{'order':order,'state':state})
     if path=='/api/price':return self.out(200,economics(d))
     return self.out(404,{'error':'Rota inexistente'})
   except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
