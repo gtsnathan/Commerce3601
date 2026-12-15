@@ -55,3 +55,19 @@ class AuthTests(unittest.TestCase):
 
     def test_invalid_body(self):
         self.assertEqual(self.call('/api/login', [1])[0], 400)
+
+    def test_orders(self):
+        cookie = self.register('orders@example.com')
+        _, response, _ = self.call('/api/state', cookie=cookie)
+        state = response['state']
+        state['products'] = [{'id':'p1','name':'Produto','stock':3,'v':{'cost':10,'price':20}}]
+        self.assertEqual(self.call('/api/state', state, cookie)[0], 200)
+        data = {'product_id':'p1','qty':2,'request_id':'order-123'}
+        status, result, _ = self.call('/api/orders', data, cookie)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['state']['products'][0]['stock'], 1)
+        self.assertEqual(result['order']['profit'], 20)
+        status, result, _ = self.call('/api/orders', data, cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(result['state']['orders']), 1)
+        self.assertEqual(self.call('/api/orders', dict(data,request_id='order-456'), cookie)[0], 409)
