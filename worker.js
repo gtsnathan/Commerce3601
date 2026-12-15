@@ -41,13 +41,31 @@ if(p.startsWith('/api/store/')&&req.method==='GET'){const tenant=p.split('/').po
 const t=(req.headers.get('Cookie')||'').match(/(?:^|;\s*)c360=([a-f0-9]{64})(?:;|$)/)?.[1];const digest=t?await hash(t):'';const user=await env.DB.prepare('SELECT users.tenant FROM sessions JOIN users ON sessions.email=users.email WHERE token=? AND expires>?').bind(digest,Date.now()).first();if(!user)return json({error:'Entre na conta'},401);
 if(p==='/api/state'&&req.method==='GET'){const row=await env.DB.prepare('SELECT data FROM stores WHERE tenant=?').bind(user.tenant).first();return json({tenant:user.tenant,state:JSON.parse(row.data)})}
 if(p==='/api/logout'&&req.method==='POST'){await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(digest).run();return json({ok:true},200,{'Set-Cookie':'c360=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0'})}
-if(req.method==='POST'&&['/api/price','/api/products','/api/suppliers','/api/inventory'].includes(p)){
+if(req.method==='POST'&&['/api/price','/api/products','/api/suppliers','/api/inventory','/api/orders','/api/dropshipping/quote'].includes(p)){
 const d=await req.json();if(!d||typeof d!=='object'||Array.isArray(d))fail('Objeto esperado');
 if(p==='/api/price')return json(pricing(d));
 return await mutate(env,user.tenant,state=>{
 const created_at=Math.floor(Date.now()/1000),id=token().slice(0,32);
 if(p==='/api/suppliers'){const name=str(d.name,200,true),email=str(d.email??'',254),link=url(str(d.url??'',2048));if(state.suppliers.some(x=>x.name.toLowerCase()===name.toLowerCase()))fail('Fornecedor duplicado',409);const supplier={id,name,email,url:link,created_at};state.suppliers.push(supplier);return {supplier}}
 if(p==='/api/products'){const name=str(d.name,200,true),sku=str(d.sku,80,true),stock=integer(d.stock??0,0,100000000),minimum_stock=integer(d.minimum_stock??0,0,100000000),v=d.v??{};pricing(v);const extra={};for(const [k,max] of Object.entries({ean:14,ncm:8,brand:100,category:100,supplier_id:64,image:2048}))extra[k]=str(d[k]??'',max);url(extra.image);if(extra.ean&&!/^(?:[0-9]{8}|[0-9]{12,14})$/.test(extra.ean))fail('EAN inválido');if(extra.ncm&&!/^[0-9]{8}$/.test(extra.ncm))fail('NCM inválido');if(extra.supplier_id&&!state.suppliers.some(x=>x.id===extra.supplier_id))fail('Fornecedor inválido');if(state.products.some(x=>x.sku.toLowerCase()===sku.toLowerCase()))fail('SKU duplicado',409);const product={...extra,id,name,sku,stock,minimum_stock,v,drop:d.drop===true,created_at};state.products.push(product);return {product}}
+if(p==='/api/orders'){
+const request_id=str(d.request_id,128,true),qty=integer(d.qty,1,100000),product_id=str(d.product_id,64,true);
+const previous=state.orders.find(x=>x.request_id===request_id);
+if(previous){if(previous.product_id!==product_id||previous.qty!==qty)fail('Identificador de pedido já utilizado',409);return {order:previous}}
+const product=state.products.find(x=>x.id===product_id);if(!product)fail('Produto inexistente',404);
+const before=integer(product.stock,0,100000000);if(before<qty)fail('Estoque insuficiente',409);
+const calc=pricing(product.v);if(calc.profit<0||!(product.v.price>0))fail('Venda sem rentabilidade',409);
+if(product.drop){const q=product.supplier_quote;if(!q||!q.eligible||q.stock<qty||calc.minimum===null||product.v.price<calc.minimum)fail('Cotação indisponível ou margem insuficiente',409);q.stock-=qty;if(q.stock===0)q.eligible=false}
+const order={id,request_id,product_id,name:product.name,qty,total:Math.round(product.v.price*100)*qty/100,profit:Math.round(calc.profit*100)*qty/100,status:'manual',created_at};
+product.stock=before-qty;state.orders.push(order);(state.movements??=[]).push({id:token().slice(0,32),product_id,sku:product.sku,delta:-qty,before,after:product.stock,reason:'Pedido '+id,created_at});return {order}
+}
+if(p==='/api/dropshipping/quote'){
+const product=state.products.find(x=>x.id===d.product_id);if(!product||!product.drop)fail('Produto de dropshipping inexistente',404);
+const cost=d.cost;if(typeof cost!=='number'||!Number.isFinite(cost)||cost<0||cost>1e10)fail('Custo inválido');
+const stock=integer(d.stock,0,100000000),link=url(str(d.url??'',2048)),v={...product.v,cost},calc=pricing(v);
+const quote={id,product_id:product.id,cost,stock,url:link,eligible:stock>0&&calc.minimum!==null&&v.price>=calc.minimum&&calc.profit>=0,profit:calc.profit,minimum:calc.minimum,created_at};
+product.v=v;product.supplier_quote=quote;(state.supplier_quotes??=[]).push({...quote});return {quote}
+}
 const product=state.products.find(x=>x.id===d.product_id);if(!product)fail('Produto inexistente',404);const delta=integer(d.delta,-100000000,100000000),reason=str(d.reason,250,true);if(!delta)fail('Quantidade inválida');const before=product.stock,after=before+delta;if(after<0||after>100000000)fail('Saldo inválido',409);product.stock=after;const movement={id,product_id:product.id,sku:product.sku,delta,before,after,reason,created_at};(state.movements??=[]).push(movement);return {movement}
 })}
 return json({error:'Rota ainda não migrada para Cloudflare'},501)
