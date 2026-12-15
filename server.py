@@ -1,0 +1,65 @@
+import os, sqlite3, json, secrets, hashlib, hmac, time, re
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse
+ROOT=Path(__file__).parent; DB=os.getenv('C360_DB',str(ROOT/'commerce.db'))
+def conn():
+ c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
+def init():
+ with conn() as c:
+  c.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,password TEXT,tenant TEXT); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER,expires INTEGER); CREATE TABLE IF NOT EXISTS stores(tenant TEXT PRIMARY KEY,data TEXT);''')
+def password(p,s): return hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(s),600000).hex()
+def initial(): return {'company':'Minha empresa','products':[],'orders':[],'suppliers':[],'margin':20,'theme':{'color':'#176b60','banner':'Bem-vindo à nossa loja'},'integrations':{},'expenses':[]}
+def economics(v):
+ keys=['cost','freight','importTax','fixed','fee','tax','ads','reserve','price','margin']; a={k:float(v.get(k,0)) for k in keys}
+ if any(not 0<=x<=1e10 for x in a.values()): raise ValueError('Valores inválidos')
+ b=sum(a[k] for k in keys[:4]); r=sum(a[k] for k in keys[4:8])/100; p=a['price']; m=1-r-a['margin']/100
+ return {'profit':round(p*(1-r)-b,2),'margin':round((p*(1-r)-b)/p*100,2) if p else 0,'minimum':__import__('math').ceil(b/m*100)/100 if m>0 else None}
+class Handler(SimpleHTTPRequestHandler):
+ def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'public'),**kw)
+ def out(self,status,data,cookie=None):
+  b=json.dumps(data,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b)))
+  if cookie:self.send_header('Set-Cookie',cookie)
+  self.end_headers(); self.wfile.write(b)
+ def user(self,c):
+  token=next((x.strip()[5:] for x in self.headers.get('Cookie','').split(';') if x.strip().startswith('c360=')),''); return c.execute('SELECT users.* FROM users JOIN sessions ON users.id=sessions.user_id WHERE token=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
+ def do_GET(self):
+  path=urlparse(self.path).path
+  if not path.startswith('/api/'): return super().do_GET()
+  with conn() as c:
+   if path.startswith('/api/store/'):
+    row=c.execute('SELECT data FROM stores WHERE tenant=?',(path.split('/')[-1],)).fetchone()
+    if not row:return self.out(404,{'error':'Loja inexistente'})
+    d=json.loads(row[0]); return self.out(200,{'company':d.get('company'),'theme':d.get('theme',{}),'products':[dict({k:p.get(k) for k in ('name','image','stock','sku')},price=p.get('v',{}).get('price',0)) for p in d.get('products',[])]})
+   u=self.user(c)
+   if not u:return self.out(401,{'error':'Entre na conta'})
+   if path=='/api/state':return self.out(200,{'tenant':u['tenant'],'state':json.loads(c.execute('SELECT data FROM stores WHERE tenant=?',(u['tenant'],)).fetchone()[0])})
+   return self.out(404,{'error':'Rota inexistente'})
+ def do_POST(self):
+  try:
+   if self.headers.get('Origin') and urlparse(self.headers['Origin']).netloc!=self.headers.get('Host'):return self.out(403,{'error':'Origem inválida'})
+   size=int(self.headers.get('Content-Length',0));
+   if size>2000000:return self.out(413,{'error':'Limite excedido'})
+   d=json.loads(self.rfile.read(size) or b'{}'); path=urlparse(self.path).path
+   with conn() as c:
+    if path in ('/api/register','/api/login'):
+     email=str(d.get('email','')).strip().lower(); p=str(d.get('password',''))
+     if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email) or not 12<=len(p)<=256:return self.out(400,{'error':'E-mail válido e senha de 12 a 256 caracteres'})
+     if path.endswith('register'):
+      if os.getenv('C360_ALLOW_REGISTER','1')!='1':return self.out(403,{'error':'Cadastro fechado'})
+      s=secrets.token_hex(16); t=secrets.token_hex(8); c.execute('INSERT INTO users(email,password,tenant) VALUES(?,?,?)',(email,s+':'+password(p,s),t)); c.execute('INSERT INTO stores VALUES(?,?)',(t,json.dumps(initial())))
+     u=c.execute('SELECT * FROM users WHERE email=?',(email,)).fetchone()
+     if not u:return self.out(401,{'error':'Credenciais inválidas'})
+     s,h=u['password'].split(':');
+     if not hmac.compare_digest(h,password(p,s)):return self.out(401,{'error':'Credenciais inválidas'})
+     token=secrets.token_urlsafe(32); c.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],int(time.time()+86400))); return self.out(200,{'ok':True},'c360='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400'+('; Secure' if os.getenv('C360_HTTPS')=='1' else ''))
+    u=self.user(c)
+    if not u:return self.out(401,{'error':'Entre na conta'})
+    if path=='/api/state':
+     if not isinstance(d,dict) or not all(isinstance(d.get(k),list) for k in ('products','orders')):raise ValueError('Estado inválido')
+     c.execute('UPDATE stores SET data=? WHERE tenant=?',(json.dumps(d),u['tenant'])); return self.out(200,{'ok':True})
+    if path=='/api/price':return self.out(200,economics(d))
+    return self.out(404,{'error':'Rota inexistente'})
+  except sqlite3.IntegrityError:return self.out(409,{'error':'Conta já existe'})
+  except (ValueError,TypeError,KeyError):return self.out(400,{'error':'Dados inválidos'})
+if __name__=='__main__':init(); ThreadingHTTPServer(('127.0.0.1',int(os.getenv('PORT','8000'))),Handler).serve_forever()
