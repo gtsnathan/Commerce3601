@@ -118,3 +118,14 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.call('/api/orders', order, cookie)[0], 409)
         self.assertTrue(self.call('/api/dropshipping/quote', dict(quote,cost=50), cookie)[1]['quote']['eligible'])
         self.assertEqual(self.call('/api/orders', order, cookie)[0], 201)
+
+    def test_marketplace(self):
+        cookie = self.register('market@example.com')
+        _, result, _ = self.call('/api/products', {'name':'Item','sku':'ML','stock':5,'v':{'price':100,'cost':40,'margin':20}}, cookie)
+        data = {'product_id':result['product']['id'],'channel':'mercado_livre','fee':17}
+        status, result, _ = self.call('/api/marketplaces/listings', data, cookie)
+        self.assertEqual(status, 201)
+        self.assertEqual(result['listing']['status'], 'draft')
+        self.assertTrue(result['listing']['eligible_at_creation'])
+        self.assertEqual(result['state']['sync_jobs'][0]['status'], 'awaiting_connection')
+        self.assertEqual(self.call('/api/marketplaces/listings', data, cookie)[0], 409)
