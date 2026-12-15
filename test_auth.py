@@ -153,3 +153,16 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.call('/api/finance/settle', entry, b)[0], 404)
         self.assertEqual(self.call('/api/finance/settle', entry, a)[1]['entry']['status'], 'settled')
         self.assertEqual(self.call('/api/finance/entries', dict(data,amount=-1), a)[0], 400)
+
+    def test_radar(self):
+        a = self.register('radar-a@example.com')
+        b = self.register('radar-b@example.com')
+        data = {'name':'Item','sku':'RADAR','stock':1,'minimum_stock':2,'v':{'price':50,'cost':60,'margin':20}}
+        self.assertEqual(self.call('/api/products', data, a)[0], 201)
+        status, result, _ = self.call('/api/radar', cookie=a)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['mode'], 'rules')
+        self.assertIn('negative_profit', result['alerts'][0]['flags'])
+        self.assertIn('low_stock', result['alerts'][0]['flags'])
+        self.assertEqual(result['alerts'][0]['economics']['minimum'], 75)
+        self.assertEqual(self.call('/api/radar', cookie=b)[1]['alerts'], [])
