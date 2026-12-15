@@ -19,7 +19,22 @@ if(req.method==='POST'&&['/api/register','/api/login'].includes(p)){
 const d=await req.json(),email=typeof d.email==='string'?d.email.trim().toLowerCase():'',pw=d.password;
 if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||email.length>254||typeof pw!=='string'||pw.length<12||pw.length>256)return json({error:'E-mail ou senha inválidos'},400);
 let user=await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(email).first();
-if(p.endsWith('register')){if(env.ALLOW_REGISTRATION!=='true'){const invite=req.headers.get('X-Registration-Invite')||d.invite||'';if(!env.REGISTRATION_INVITE||typeof invite!=='string'||invite.length>256||await hash(invite)!==await hash(env.REGISTRATION_INVITE))return json({error:'Cadastro por convite: código obrigatório ou inválido'},403);}if(user)return json({error:'Conta já existe'},409);const tenant=token(),salt=token(),digest=await password(pw,salt);await env.DB.batch([env.DB.prepare('INSERT INTO users(email,salt,digest,tenant) VALUES(?,?,?,?)').bind(email,salt,digest,tenant),env.DB.prepare('INSERT INTO stores(tenant,data) VALUES(?,?)').bind(tenant,JSON.stringify(initial()))]);user={tenant,email};}else if(!user||await password(pw,user.salt)!==user.digest)return json({error:'Credenciais inválidas'},401);
+if(p.endsWith('register')){
+if(user)return json({error:'Conta já existe'},409);
+const invite=d.invite;
+if(typeof invite!=='string'||invite.length<24||invite.length>256)return json({error:'Código de convite inválido'},403);
+const tenant=token(),salt=token(),inviteHash=await hash(invite);
+const valid=await env.DB.prepare('SELECT code_hash FROM registration_invites WHERE code_hash=? AND email=? AND used_at IS NULL AND expires_at>?').bind(inviteHash,email,Date.now()).first();
+if(!valid)return json({error:'Convite inválido ou expirado'},403);
+const digest=await password(pw,salt),now=Date.now();
+const result=await env.DB.batch([
+env.DB.prepare('UPDATE registration_invites SET used_at=?, claimed_tenant=? WHERE code_hash=? AND email=? AND used_at IS NULL AND expires_at>?').bind(now,tenant,inviteHash,email,now),
+env.DB.prepare('INSERT INTO users(email,salt,digest,tenant) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM registration_invites WHERE code_hash=? AND claimed_tenant=?)').bind(email,salt,digest,tenant,inviteHash,tenant),
+env.DB.prepare('INSERT INTO stores(tenant,data) SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE tenant=?)').bind(tenant,JSON.stringify(initial()),tenant)
+]);
+if(result[1].meta.changes!==1)return json({error:'Convite já utilizado ou expirado'},403);
+user={tenant,email};
+}else if(!user||await password(pw,user.salt)!==user.digest)return json({error:'Credenciais inválidas'},401);
 const t=token();await env.DB.prepare('INSERT INTO sessions(token,email,expires) VALUES(?,?,?)').bind(await hash(t),email,Date.now()+86400000).run();const row=await env.DB.prepare('SELECT data FROM stores WHERE tenant=?').bind(user.tenant).first();return json({tenant:user.tenant,state:JSON.parse(row.data)},200,{'Set-Cookie':'c360='+t+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400'});
 }
 if(p.startsWith('/api/store/')&&req.method==='GET'){const tenant=p.split('/').pop();const row=await env.DB.prepare('SELECT data FROM stores WHERE tenant=?').bind(tenant).first();if(!row)return json({error:'Loja inexistente'},404);const d=JSON.parse(row.data);const theme=Object.fromEntries(['color','banner','logo','contact','social'].map(k=>[k,d.theme?.[k]||'']));return json({company:d.company,theme,products:(d.products||[]).map(x=>({...Object.fromEntries(['id','name','image','stock','sku','category','brand'].map(k=>[k,x[k]])),price:x.v?.price||0}))})}
